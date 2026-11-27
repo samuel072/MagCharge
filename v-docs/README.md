@@ -1,5 +1,9 @@
 # MagCharge 版本记录
 
+- 2026112703 · [需求](requirements/2026112703-onboarding-management.md) · [发布和验证](releases/2026112703-onboarding-management.md)
+- 2026112702 · [需求](requirements/2026112702-sidebar-and-text-colors.md) · [发布和验证](releases/2026112702-sidebar-and-text-colors.md)
+- 2026112701 · [需求](requirements/2026112701-settings-shortcut.md) · [发布和验证](releases/2026112701-settings-shortcut.md)
+- 2026112602 · [需求](requirements/2026112602-prototype-ui.md) · [发布和验证](releases/2026112602-prototype-ui.md)
 - 2026112601 · [需求](requirements/2026112601-icon-health.md) · [发布和验证](releases/2026112601-icon-health.md)
 - 2026112507 · [需求](requirements/2026112507-local-acceptance.md) · [发布和验证](releases/2026112507-local-acceptance.md)
 - 2026112506 · [需求](requirements/2026112506-effective-charge-limit.md) · [发布和验证](releases/2026112506-effective-charge-limit.md)

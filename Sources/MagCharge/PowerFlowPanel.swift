@@ -32,8 +32,8 @@ struct PowerFlowPanel: View {
 
     /// 绘制两端节点和指示方向的连接。
     private func route(_ source: String, _ target: String, label: String, active: Bool) -> some View {
-        HStack(spacing: 12) {
-            Text(source).frame(width: 90, alignment: .leading)
+        HStack(spacing: 8) {
+            Text(source).frame(maxWidth: 90, alignment: .leading)
             VStack(spacing: 3) {
                 Text(label).font(.caption.monospacedDigit())
                 HStack(spacing: 0) {
@@ -42,7 +42,7 @@ struct PowerFlowPanel: View {
                 }
                 .foregroundStyle(active ? Color.mint : Color.secondary.opacity(0.3))
             }
-            Text(target).frame(width: 76, alignment: .trailing)
+            Text(target).frame(maxWidth: 76, alignment: .trailing)
         }
         .padding(14)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))

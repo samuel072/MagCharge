@@ -4,15 +4,15 @@ import SwiftUI
 /// 菜单栏快捷面板，复用独立窗口中的限充输入。
 struct ChargePanel: View {
     @ObservedObject var model: AppModel
-    let openWindow: () -> Void
-    let quit: () -> Void
+    let openSettings: () -> Void
+    @Environment(\.colorScheme) private var scheme
 
     /// 展示实时电源状态、上限和高频操作。
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(systemName: model.powerState?.symbol ?? "battery.50percent")
-                    .font(.system(size: 25)).foregroundStyle(Color.accentColor)
+                    .font(.system(size: 25)).foregroundStyle(PrototypePalette(scheme: scheme).accent)
                 VStack(alignment: .leading) {
                     Text("MagCharge").font(.headline)
                     Text(model.powerTitle).font(.caption).foregroundStyle(.secondary)
@@ -22,8 +22,8 @@ struct ChargePanel: View {
                     .font(.title.bold()).monospacedDigit()
             }
             if model.isMock { Text("Mock · \(model.text("模拟模式", "Simulation"))").font(.caption).foregroundStyle(.orange) }
-            ProgressView(value: Double(model.displayPercent ?? 0), total: 100).tint(.mint)
-                .accessibilityLabel(model.text("当前电量", "Battery level"))
+            PopoverSummary(model: model)
+            PopoverWidgets(model: model)
             ChargeLimitControl(model: model)
             HStack {
                 Button(model.status.operation == .discharge && model.status.stage != .completed
@@ -33,6 +33,7 @@ struct ChargePanel: View {
                        ? model.text("恢复限充", "Restore limit") : model.text("一键充满", "Top up"),
                        systemImage: "bolt") { model.toggleTopUp() }
             }
+            .buttonStyle(PrototypeButtonStyle())
             .disabled(!model.canOperate || model.calibrating)
             if model.status.operation == .pause {
                 Button(model.text("恢复充电策略", "Resume charge policy")) { model.runOperation(nil) }
@@ -46,14 +47,17 @@ struct ChargePanel: View {
             HStack {
                 HelperControls(model: model)
                 Spacer()
-                Button(action: openWindow) { Image(systemName: "gearshape") }
-                    .help(model.text("打开主窗口", "Open main window"))
-                Button(model.text("退出", "Quit"), action: quit)
+                Button(action: openSettings) { Image(systemName: "gearshape") }
+                    .accessibilityLabel(model.text("打开设置", "Open settings"))
+                    .help(model.text("打开设置（⌘,）", "Open settings (⌘,)"))
             }
-            .buttonStyle(.borderless)
         }
         .padding(18)
         .frame(width: 375)
+        .background(PrototypePalette(scheme: scheme).window)
+        .foregroundStyle(PrototypePalette(scheme: scheme).text)
+        .tint(PrototypePalette(scheme: scheme).accent)
+        .buttonStyle(PrototypeButtonStyle())
     }
 }
 
@@ -145,7 +149,9 @@ struct HelperControls: View {
             .disabled(model.busy || model.battery == nil)
         } else {
             Button(model.text("安装或更新助手", "Install helper")) { model.installHelper() }
+                .disabled(model.authorizingHelper)
             Button(model.text("重新连接", "Reconnect")) { model.reconnect() }
+                .disabled(model.authorizingHelper)
         }
     }
 }

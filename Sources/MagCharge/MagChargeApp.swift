@@ -54,6 +54,7 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
     private let openAtStart: Bool
     private(set) var model: AppModel?
     private let popover = NSPopover()
+    private let windowNavigation = ChargeWindowNavigation()
     private var item: NSStatusItem?
     private var window: NSWindow?
     private var shortcutMonitor: Any?
@@ -76,15 +77,25 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
         item.button?.action = #selector(statusClicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: ChargePanel(model: model, openWindow: { [weak self] in
-            self?.showWindow()
-        }, quit: { NSApp.terminate(nil) }))
+        popover.contentViewController = NSHostingController(rootView: ChargePanel(model: model, openSettings: { [weak self] in
+            self?.showSettings()
+        }))
         model.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor in self?.updateButton() }
+            Task { @MainActor in
+                self?.updateAppearance()
+                self?.updateButton()
+            }
         }.store(in: &observations)
+        updateAppearance()
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.window,
-                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .option] else { return event }
+            guard let self else { return event }
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if modifiers == .command, event.charactersIgnoringModifiers == "," {
+                self.showSettings()
+                return nil
+            }
+            guard let window = self.window, event.window === window,
+                  modifiers == [.command, .option] else { return event }
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "t": self.model?.toggleTopUp()
             case "d": self.model?.toggleDischarge()
@@ -94,23 +105,50 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
         }
         updateButton()
         model.connect()
+        model.installHelperIfNeeded()
         if openAtStart { showWindow() }
     }
 
-    /// 退出前移除窗口内键盘监听。
+    /// 退出前移除应用内键盘监听。
     func applicationWillTerminate(_ notification: Notification) {
         if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
     }
 
-    /// 左键打开快捷面板，右键切换充满。
+    /// 左键打开快捷面板，右键打开退出菜单。
     @objc private func statusClicked() {
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            model?.toggleTopUp()
+        guard let button = item?.button else { return }
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            popover.performClose(nil)
+            let menu = NSMenu()
+            let quit = NSMenuItem(title: model?.text("退出", "Quit") ?? "Quit",
+                                  action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+            quit.target = NSApp
+            menu.addItem(quit)
+            NSMenu.popUpContextMenu(menu, with: event, for: button)
             return
         }
-        guard let button = item?.button else { return }
         if popover.isShown { popover.performClose(nil) }
-        else { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        else {
+            updateAppearance()
+            NSApp.activate()
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+    }
+
+    /// 让设置窗口、弹窗和原生控件使用同一应用内主题。
+    private func updateAppearance() {
+        let name: NSAppearance.Name?
+        switch model?.options.appearance ?? .system {
+        case .system: name = nil
+        case .light: name = .aqua
+        case .dark: name = .darkAqua
+        }
+        if NSApp.appearance?.name != name {
+            NSApp.appearance = name.flatMap { NSAppearance(named: $0) }
+        }
+        let effective = NSApp.effectiveAppearance
+        if popover.appearance?.name != effective.name { popover.appearance = effective }
     }
 
     /// 更新电源图标和用户选择的电量标签。
@@ -124,22 +162,44 @@ final class MenuBarDelegate: NSObject, NSApplicationDelegate {
         button.toolTip = model.powerTitle
     }
 
-    /// 激活独立窗口，关闭后可从齿轮重新打开。
+    /// 打开独立窗口并切换到通用设置页。
+    private func showSettings() {
+        windowNavigation.page = .settings
+        showWindow()
+    }
+
+    /// 激活独立窗口，关闭后可重新打开同一窗口。
     private func showWindow() {
         guard let model else { return }
         popover.performClose(nil)
         if window == nil {
-            let view = ChargeWindow(model: model)
-            let newWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 670),
-                                     styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            let view = ChargeWindow(model: model, navigation: windowNavigation)
+            let size = startingWindowSize()
+            let newWindow = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                                     styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                      backing: .buffered, defer: false)
             newWindow.title = "MagCharge"
-            newWindow.contentViewController = NSHostingController(rootView: view)
+            newWindow.titleVisibility = .hidden
+            newWindow.titlebarAppearsTransparent = true
+            let hosting = NSHostingController(rootView: view)
+            hosting.sizingOptions = []
+            newWindow.contentViewController = hosting
+            newWindow.contentMinSize = ChargeWindow.minimumSize
+            newWindow.setContentSize(size)
             newWindow.isReleasedWhenClosed = false
             newWindow.center()
             window = newWindow
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// 在较小屏幕上缩小初始窗口，保留可滚动的最小内容尺寸。
+    private func startingWindowSize() -> NSSize {
+        let preferred = ChargeWindow.preferredSize
+        guard let visible = (item?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.size else { return preferred }
+        let minimum = ChargeWindow.minimumSize
+        return NSSize(width: min(preferred.width, max(minimum.width, visible.width - 32)),
+                      height: min(preferred.height, max(minimum.height, visible.height - 32)))
     }
 }

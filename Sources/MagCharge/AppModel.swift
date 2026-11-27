@@ -36,6 +36,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var helperAvailable = false
     @Published private(set) var connectionMessage: String?
+    @Published private(set) var authorizingHelper = false
 
     let mockSource: MockBatterySource?
     var isMock: Bool { mockSource != nil }
@@ -62,6 +63,7 @@ final class AppModel: ObservableObject {
     private var pendingResult: ((Bool) -> Void)?
     private var refreshID: UUID?
     private var appliedSettings: ChargeSettings?
+    private var didRequestInitialActivation = false
 
     /// 读取 JSON 设置并迁移旧版偏好。模拟环境的文件与真实电池数据隔离。
     init(mock: Bool = false, preview: Bool = false) {
@@ -210,26 +212,79 @@ final class AppModel: ObservableObject {
         refresh()
     }
 
-    /// 在终端打开安装器，授权在独立进程中进行。
+    /// Requests the system administrator dialog to install or update the helper.
     func installHelper() {
-        guard !isMock, !busy else { return }
+        guard !isMock, !busy, !authorizingHelper else { return }
         launchHelperCommand("安装后台助手")
     }
 
-    /// 由终端独立发起卸载授权。
+    /// Installs the helper through the system administrator dialog on first launch.
+    func installHelperIfNeeded() {
+        let path = "/Library/PrivilegedHelperTools/\(ChargeHelperIdentity.machService)"
+        guard !isMock, !FileManager.default.fileExists(atPath: path) else { return }
+        installHelper()
+    }
+
+    /// Requests system administrator authorization to unregister the helper.
     func uninstallHelper() {
-        guard !isMock, !busy else { return }
+        guard !isMock, !busy, !authorizingHelper else { return }
         launchHelperCommand("卸载后台助手")
     }
 
-    /// 打开已签名应用包内的命令文件。完成后从界面重新连接。
+    /// Runs the signed app-bundled helper script using macOS authorization UI.
     private func launchHelperCommand(_ name: String) {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "command"),
-              NSWorkspace.shared.open(url) else {
-            connectionMessage = "无法打开助手脚本，请从打包后的 MagCharge.app 重试。"
+        let scriptName = name == "安装后台助手" ? "install-helper" : "uninstall-helper"
+        guard let script = Bundle.main.url(forResource: scriptName, withExtension: "sh") else {
+            connectionMessage = "无法找到已签名应用包内的助手脚本。"
             return
         }
-        connectionMessage = "请在终端完成管理员授权，然后点「重新连接」。"
+        let argument = name == "安装后台助手" ? " \(shellArgument(Bundle.main.bundleURL.path))" : ""
+        let command = "/bin/bash \(shellArgument(script.path))\(argument)"
+        let source = "do shell script \(appleScriptString(command)) with administrator privileges"
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", source]
+        process.standardOutput = output
+        process.standardError = output
+        authorizingHelper = true
+        connectionMessage = name == "安装后台助手" ? "请在 macOS 管理员授权对话框中允许安装助手。" :
+            "请在 macOS 管理员授权对话框中允许移除助手。"
+        do {
+            try process.run()
+        } catch {
+            authorizingHelper = false
+            connectionMessage = "无法打开 macOS 管理员授权对话框。\(error.localizedDescription)"
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.authorizingHelper = false
+                guard process.terminationStatus == 0 else {
+                    let response = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.connectionMessage = response.localizedCaseInsensitiveContains("User canceled")
+                        ? "助手授权已取消，可以在通用设置中重新安装。" : "助手授权失败。\(response)"
+                    return
+                }
+                self.connectionMessage = nil
+                if name == "安装后台助手" { self.reconnect() }
+                else { self.clearConnection() }
+            }
+        }
+    }
+
+    /// Quotes one argument for the bundled Bash helper script.
+    private func shellArgument(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Encodes the shell command as an AppleScript string literal.
+    private func appleScriptString(_ value: String) -> String {
+        "\"" + value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
     /// 丢弃当前会话并重新连接已注册的助手。
@@ -340,10 +395,11 @@ final class AppModel: ObservableObject {
         battery = mockSource?.statistics() ?? (try? BatteryObservation.statistics())
         loadAverages = isMock ? [] : BatteryObservation.loadAverages()
         let now = isMock ? mockTime : .now
-        guard !preview, record, let sample = battery?.sample,
+        guard record, let sample = battery?.sample,
               history.last.map({ now.timeIntervalSince($0.time) >= 60 }) ?? true else { return }
         history.removeAll { now.timeIntervalSince($0.time) > 7 * 86_400 }
         history.append(BatteryHistoryPoint(time: now, sample: sample))
+        guard !preview else { return }
         do { try historyFile.save(history) }
         catch { connectionMessage = "无法保存电池采样。\(error.localizedDescription)" }
     }
@@ -561,6 +617,14 @@ final class AppModel: ObservableObject {
             syncingSettings = false
         }
         observe(update)
+        if ManagementLaunchPolicy.shouldEnable(statusActive: update.active,
+                                               protocolVersion: helperProtocolVersion,
+                                               activationRequested: didRequestInitialActivation) {
+            didRequestInitialActivation = true
+            configure(true)
+        } else if helperProtocolVersion >= 2 {
+            didRequestInitialActivation = true
+        }
         return true
     }
 
@@ -603,6 +667,8 @@ struct AppOptions: Codable, Equatable {
     var startAtLogin = false
     var catchUp = true
     var english = false
+    var appearance: AppearanceMode?
+    var popoverWidgets: Set<PopoverWidget>?
 }
 
 /// 应用持久化入口同时保存控制策略与非特权显示设置。

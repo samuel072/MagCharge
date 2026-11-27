@@ -1,16 +1,38 @@
+import AppKit
 import Charts
 import ChargeCore
 import SwiftUI
 
-/// 主窗口的侧栏入口，按照日常操作顺序排列。
+/// 七个主页面与可从主页面进入的功能详情。
 enum ChargePage: String, CaseIterable, Identifiable {
-    case dashboard, limit, discharge, sailing, heat, calibration, statistics, powerFlow, schedule, settings, other
+    case dashboard, schedule, settings, charge, advanced, appearance, popup
+    case limit, discharge, sailing, heat, calibration, statistics, powerFlow, other
+
+    static let sidebar: [Self] = [.dashboard, .schedule, .settings, .charge, .advanced, .appearance, .popup]
+
+    /// 使用稳定标识保存当前导航位置。
     var id: Self { self }
 
-    /// 返回侧栏图标。
+    /// 详情页沿用所属主页面的侧栏选中状态。
+    var parent: Self {
+        switch self {
+        case .limit, .discharge, .sailing, .heat: .charge
+        case .calibration, .other: .advanced
+        case .statistics, .powerFlow: .dashboard
+        default: self
+        }
+    }
+
+    /// 返回侧栏或详情所用的系统图标。
     var symbol: String {
         switch self {
-        case .dashboard: "rectangle.grid.2x2"
+        case .dashboard: "square.grid.2x2"
+        case .schedule: "calendar.badge.clock"
+        case .settings: "gearshape"
+        case .charge: "battery.100percent.bolt"
+        case .advanced: "slider.vertical.3"
+        case .appearance: "paintbrush"
+        case .popup: "display"
         case .limit: "gauge.with.dots.needle.67percent"
         case .discharge: "arrow.down.circle"
         case .sailing: "waveform.path"
@@ -18,8 +40,6 @@ enum ChargePage: String, CaseIterable, Identifiable {
         case .calibration: "arrow.trianglehead.clockwise"
         case .statistics: "chart.xyaxis.line"
         case .powerFlow: "point.3.connected.trianglepath.dotted"
-        case .schedule: "calendar.badge.clock"
-        case .settings: "gearshape"
         case .other: "list.bullet.rectangle"
         }
     }
@@ -27,7 +47,13 @@ enum ChargePage: String, CaseIterable, Identifiable {
     /// 返回当前语言中的页面名称。
     @MainActor func title(_ model: AppModel) -> String {
         switch self {
-        case .dashboard: model.text("仪表盘", "Dashboard")
+        case .dashboard: model.text("仪表板", "Dashboard")
+        case .schedule: model.text("计划", "Schedule")
+        case .settings: model.text("通用", "General")
+        case .charge: model.text("充电", "Charging")
+        case .advanced: model.text("高级设置", "Advanced")
+        case .appearance: model.text("外观", "Appearance")
+        case .popup: model.text("弹出窗口", "Popover")
         case .limit: model.text("充电限制", "Charge limit")
         case .discharge: model.text("放电", "Discharge")
         case .sailing: model.text("航行模式", "Sailing mode")
@@ -35,112 +61,184 @@ enum ChargePage: String, CaseIterable, Identifiable {
         case .calibration: model.text("电池校准", "Calibration")
         case .statistics: model.text("统计", "Statistics")
         case .powerFlow: model.text("功率流", "Power flow")
-        case .schedule: model.text("定时任务", "Schedule")
-        case .settings: model.text("设置", "Settings")
-        case .other: model.text("其他", "Other")
+        case .other: model.text("诊断与历史", "Diagnostics and history")
         }
+    }
+}
+/// 让窗口内的导航和 AppKit 的设置入口共用当前页面。
+@Observable
+final class ChargeWindowNavigation {
+    var page: ChargePage
+
+    /// 从指定页面初始化导航，默认显示仪表板。
+    init(page: ChargePage = .dashboard) {
+        self.page = page
     }
 }
 
 /// 独立于菜单栏面板的设置与诊断窗口。
 struct ChargeWindow: View {
+    static let preferredSize = CGSize(width: 1160, height: 720)
+    static let minimumSize = CGSize(width: 740, height: 530)
+
     @ObservedObject var model: AppModel
-    @State var page: ChargePage? = .dashboard
+    var navigation = ChargeWindowNavigation()
+    @FocusState private var focusedSidebarPage: ChargePage?
+    @State private var hoveredPage: ChargePage?
     @State private var historyHours = 24
     @State private var resetConfirm = false
+    @Environment(\.colorScheme) private var scheme
 
-    /// 侧栏保持可读，内容区独立滚动。
-    var body: some View {
-        NavigationSplitView {
-            List(ChargePage.allCases, selection: $page) { item in
-                Label(item.title(model), systemImage: item.symbol).tag(item)
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 178, ideal: 192)
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Divider()
-                    Text("MagCharge").font(.headline)
-                    Text(model.isMock ? "Mock · \(model.text("模拟模式", "Simulation"))" : model.powerTitle)
-                        .font(.caption).foregroundStyle(model.isMock ? .orange : .secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding([.horizontal, .bottom], 14)
-            }
-        } detail: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text((page ?? .dashboard).title(model)).font(.system(size: 30, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    if let warning = model.warning {
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange).font(.callout)
-                    }
-                    content(page ?? .dashboard)
-                }
-                .frame(maxWidth: 700, alignment: .leading)
-                .padding(26)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .background(.background)
-        }
-        .frame(minWidth: 740, minHeight: 570)
+    /// 使用共享导航同步侧栏与设置快捷键。
+    private var page: ChargePage {
+        get { navigation.page }
+        nonmutating set { navigation.page = newValue }
     }
 
-    /// 选择当前页面并为每种操作展示独立状态。
-    @ViewBuilder private func content(_ page: ChargePage) -> some View {
+    /// 固定导航列与独立滚动的内容区。
+    var body: some View {
+        let palette = PrototypePalette(scheme: scheme)
+        HStack(spacing: 0) {
+            sidebar
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if page != page.parent {
+                        Button { page = page.parent } label: {
+                            Label(page.parent.title(model), systemImage: "chevron.left")
+                        }
+                        .buttonStyle(PrototypeButtonStyle())
+                        Text(page.title(model)).font(.title2.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    if let warning = model.warning {
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .padding(.vertical, 13).padding(.horizontal, 18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(scheme == .dark ? Color.orange : Color(red: 0.54, green: 0.29, blue: 0))
+                            .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    content
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .id(page)
+        }
+        .frame(minWidth: Self.minimumSize.width, minHeight: Self.minimumSize.height)
+        .foregroundStyle(palette.text)
+        .tint(palette.accent)
+        .background(palette.window)
+        .buttonStyle(PrototypeButtonStyle())
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    /// 原生窗口按钮保留在侧栏上方，两处助手入口保持可达。
+    private var sidebar: some View {
+        let palette = PrototypePalette(scheme: scheme)
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: 6) {
+                ForEach(ChargePage.sidebar) { item in
+                    let selected = page.parent == item
+                    Button { page = item } label: {
+                        HStack(spacing: 13) {
+                            Image(systemName: item.symbol).font(.system(size: 18)).frame(width: 22)
+                            Text(item.title(model)).font(.system(size: 15, weight: selected ? .medium : .regular))
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 48)
+                        .foregroundStyle(selected ? palette.accent : palette.text)
+                        .background(selected || hoveredPage == item ? palette.selected : .clear,
+                                    in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .focused($focusedSidebarPage, equals: item)
+                    .onHover { hovering in
+                        if hovering { hoveredPage = item }
+                        else if hoveredPage == item { hoveredPage = nil }
+                    }
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .onChange(of: page.parent) { _, selectedPage in
+                if let focusedSidebarPage, focusedSidebarPage != selectedPage {
+                    self.focusedSidebarPage = nil
+                }
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 8) {
+                let ready = model.isMock || model.helperProtocolVersion >= 2
+                Button {
+                    if ready { model.configure(!model.status.active) }
+                    else { model.installHelper() }
+                } label: {
+                    Image(systemName: "power").font(.system(size: 23))
+                        .frame(width: 50, height: 50)
+                        .background(palette.button, in: RoundedRectangle(cornerRadius: 15, style: .circular))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.authorizingHelper || (ready && (model.busy || model.battery == nil)))
+                .accessibilityLabel(ready ? model.text("切换充电管理", "Toggle charging management") :
+                                     model.text("安装后台助手", "Install helper"))
+                .help(ready ? (model.status.active ? model.text("停用管理", "Disable management") :
+                                model.text("启用管理", "Enable management")) :
+                      model.text("打开助手设置", "Open helper settings"))
+                Button(model.text("诊断", "Diagnostics")) { page = .other }
+                    .buttonStyle(PrototypeButtonStyle(sidebar: true))
+                    .disabled(model.authorizingHelper)
+            }
+            .padding(.horizontal, 10)
+        }
+        .padding(.top, 59)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 18)
+        .frame(width: 232)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(model.text("主导航", "Main navigation"))
+    }
+
+    /// 将现有功能分配到原型七个主页面及对应详情。
+    @ViewBuilder private var content: some View {
         switch page {
         case .dashboard: dashboard
+        case .schedule: SchedulePanel(model: model)
+        case .settings: general
+        case .charge: charging
+        case .advanced: advanced
+        case .appearance: appearance
+        case .popup: PopoverSettingsPanel(model: model)
         case .limit: limits
         case .discharge: discharge
         case .sailing: sailing
         case .heat: heat
         case .calibration: calibration
         case .statistics: statistics
-        case .powerFlow: PowerFlowPanel(model: model)
-        case .schedule: SchedulePanel(model: model)
-        case .settings: settings
+        case .powerFlow: card { PowerFlowPanel(model: model) }
         case .other: other
         }
     }
 
-    /// 展示主状态、关键指标和事件。
+    /// 在仪表板卡片之后保留高频动作和最近事件。
     private var dashboard: some View {
         VStack(alignment: .leading, spacing: 16) {
+            PrototypeDashboard(model: model, navigate: { page = $0 })
             card {
-                HStack(spacing: 20) {
-                    Image(systemName: model.powerState?.symbol ?? "battery.50percent")
-                        .font(.system(size: 43)).foregroundStyle(.mint)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(model.displayPercent.map { "\($0)%" } ?? "—")
-                            .font(.system(size: 54, weight: .semibold, design: .rounded)).monospacedDigit()
-                        Text(model.powerTitle).foregroundStyle(.secondary)
+                Text(model.policyTitle).font(.headline)
+                HStack {
+                    Button(model.text("放电", "Discharge"), systemImage: "arrow.down.circle") { model.toggleDischarge() }
+                    Button(model.text("一键充满", "Top up"), systemImage: "bolt") { model.toggleTopUp() }
+                    if model.status.operation == .pause {
+                        Button(model.text("恢复充电策略", "Resume charge policy")) { model.runOperation(nil) }
                     }
-                    Spacer()
-                    VStack(alignment: .leading, spacing: 8) {
-                        metric(model.text("温度", "Temperature"), model.battery?.sample.temperatureCelsius.map { number($0, "°C") })
-                        metric(model.text("健康度", "Health"), model.healthValue)
-                        metric(model.text("循环数", "Cycles"), model.battery?.cycleCount.map(String.init))
-                    }
-                    .frame(width: 152)
                 }
-                ProgressView(value: Double(model.displayPercent ?? 0), total: 100).tint(.mint)
-                Text(model.policyTitle).font(.callout)
+                .buttonStyle(PrototypeButtonStyle())
+                .disabled(!model.canOperate || model.calibrating)
+                detailButton(.statistics)
             }
-            HStack {
-                Button(model.text("放电", "Discharge"), systemImage: "arrow.down.circle") { model.toggleDischarge() }
-                    .disabled(model.calibrating)
-                Button(model.text("一键充满", "Top up"), systemImage: "bolt") { model.toggleTopUp() }
-                    .disabled(model.calibrating)
-                Button(model.text("电池校准", "Calibration"), systemImage: "arrow.clockwise") {
-                    page = .calibration
-                    if (model.batteryPercent ?? 0) >= 15, !model.calibrating { model.runOperation(.calibrate) }
-                }
-                if model.status.operation == .pause {
-                    Button(model.text("恢复充电策略", "Resume charge policy")) { model.runOperation(nil) }
-                }
-            }
-            .disabled(!model.canOperate)
             if model.isMock { mockControls }
             card {
                 Text(model.text("最近事件", "Recent events")).font(.headline)
@@ -299,45 +397,149 @@ struct ChargeWindow: View {
         }
     }
 
-    /// 汇总运行、菜单栏、语言和助手选项。
-    private var settings: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            card {
-                Toggle(model.text("登录时启动", "Launch at login"),
-                       isOn: Binding(get: { model.options.startAtLogin }, set: { model.setLogin($0) }))
-                Toggle(model.text("睡眠时停止充电", "Stop charging in sleep"), isOn: $model.settings.stopChargingWhileSleeping)
-                Toggle(model.text("到达充电上限前禁止闲置休眠", "Prevent idle sleep until limit"),
-                       isOn: $model.settings.preventIdleSleepBeforeLimit)
-                Toggle(model.text("显示硬件电池百分比", "Show hardware battery percentage"), isOn: $model.options.hardwarePercentage)
-                Toggle(model.text("菜单栏显示电量", "Show menu bar percentage"), isOn: $model.options.showPercentage)
-                Toggle(model.text("MagSafe 灯色管理", "Manage MagSafe LED"), isOn: $model.settings.magSafeControl)
-                Toggle(model.text("系统通知", "Notifications"),
-                       isOn: Binding(get: { model.options.notifications }, set: { model.setNotifications($0) }))
-                Picker(model.text("语言", "Language"), selection: $model.options.english) {
-                    Text("简体中文").tag(false)
-                    Text("English").tag(true)
+    /// 通用页面集中应用运行、通知、语言和助手管理。
+    private var general: some View {
+        settingsCard {
+            switchRow(model.text("登录时启动", "Launch at login"),
+                      detail: model.text("登录 macOS 后自动打开 MagCharge。", "Open MagCharge when you sign in to macOS."),
+                      isOn: Binding(get: { model.options.startAtLogin }, set: { model.setLogin($0) }))
+            switchRow(model.text("系统通知", "Notifications"),
+                      detail: model.text("接收充电管理与任务执行通知。", "Receive charging and scheduled task notifications."),
+                      isOn: Binding(get: { model.options.notifications }, set: { model.setNotifications($0) }))
+            PrototypeSettingRow(model.text("语言", "Language")) {
+                PrototypePicker(label: model.text("语言", "Language"), selection: $model.options.english,
+                                options: [false, true]) { english in
+                    english ? "English" : "简体中文"
                 }
-                .pickerStyle(.segmented)
             }
-            card {
-                Text(model.text("关机停充 · 当前固件仅可维持已应用的充电上限。",
-                                "Shutdown charging · Current firmware can retain the applied limit."))
-                    .foregroundStyle(.secondary)
-                Text(model.text("快捷键 · ⌘⌥T 切换充满，⌘⌥D 切换放电（窗口内）。",
-                                "Keyboard · ⌘⌥T toggles top-up, ⌘⌥D toggles discharge in the window."))
-                    .foregroundStyle(.secondary)
+            PrototypeSettingRow(model.text("后台助手", "Helper"),
+                                detail: model.text("通过助手管理充电与 MagSafe。", "Manage charging and MagSafe through the helper.")) {
                 HStack {
                     HelperControls(model: model)
-                    Button(model.text("卸载助手", "Uninstall helper")) { model.uninstallHelper() }.disabled(model.isMock)
-                    Button(model.text("恢复默认", "Restore defaults")) { resetConfirm = true }
+                    if !model.isMock && model.helperProtocolVersion >= 2 {
+                        Button(model.text("重新安装", "Reinstall")) { model.installHelper() }
+                            .disabled(model.busy || model.authorizingHelper)
+                    }
+                    Button(model.text("卸载助手", "Uninstall")) { model.uninstallHelper() }
+                        .disabled(model.isMock || model.busy || model.authorizingHelper)
                 }
-                Text(model.text("检查更新 · 本地开发版", "Updates · Local development build"))
-                    .font(.caption).foregroundStyle(.secondary)
+                .buttonStyle(PrototypeButtonStyle())
+            }
+            PrototypeSettingRow(model.text("恢复默认设置", "Restore default settings"), divided: false) {
+                Button(model.text("恢复默认", "Restore defaults"), role: .destructive) { resetConfirm = true }
+                    .buttonStyle(PrototypeButtonStyle(danger: true))
             }
         }
         .confirmationDialog(model.text("恢复 MagCharge 默认设置？", "Restore MagCharge defaults?"), isPresented: $resetConfirm) {
             Button(model.text("恢复默认", "Restore defaults"), role: .destructive) { model.resetDefaults() }
         }
+    }
+
+    /// 充电页提供常用开关与策略详情，温度范围仍由应用校验。
+    private var charging: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            settingsCard {
+                switchRow(model.text("自动放电", "Automatic discharge"),
+                          detail: model.text("接入电源时放电至目标阈值。", "Discharge to the target while plugged in."),
+                          isOn: $model.settings.autoDischarge, detailPage: .discharge)
+                switchRow(model.text("航行模式", "Sailing mode"),
+                          detail: model.text("电量达到续充阈值后再充电。", "Resume charging when the battery reaches the lower threshold."),
+                          isOn: $model.settings.sailingMode, detailPage: .sailing)
+                switchRow(model.text("热保护", "Heat protection"),
+                          detail: model.text("电池超过温度阈值时暂停充电。", "Pause charging above the configured temperature."),
+                          isOn: $model.settings.heatProtection, detailPage: .heat,
+                          available: model.battery?.sample.temperatureCelsius != nil)
+                switchRow(model.text("睡眠前充到上限", "Prevent idle sleep until limit"),
+                          detail: model.text("达到充电上限之前阻止闲置休眠。", "Prevent idle sleep until the battery reaches the limit."),
+                          isOn: $model.settings.preventIdleSleepBeforeLimit)
+                switchRow(model.text("睡眠时停止充电", "Stop charging in sleep"), isOn: $model.settings.stopChargingWhileSleeping)
+                switchRow(model.text("硬件电池百分比", "Hardware battery percentage"),
+                          detail: model.text("有硬件读数时优先用它显示电量。", "Use the hardware reading when available."),
+                          isOn: $model.options.hardwarePercentage)
+                PrototypeSettingRow(model.text("热保护温度阈值", "Heat protection threshold"), divided: false) {
+                    HStack {
+                        Slider(value: Binding(get: { Double(model.settings.maximumTemperatureCelsius) },
+                                              set: { model.settings.maximumTemperatureCelsius = Int($0) }),
+                               in: Double(ChargeSettings.heatLimits.lowerBound)...Double(ChargeSettings.heatLimits.upperBound), step: 1)
+                            .frame(width: 150)
+                            .accessibilityLabel(model.text("热保护温度阈值", "Heat protection threshold"))
+                        Text("\(model.settings.maximumTemperatureCelsius) °C").monospacedDigit()
+                    }
+                    .disabled(model.battery?.sample.temperatureCelsius == nil)
+                }
+            }
+            card {
+                ChargeLimitControl(model: model)
+                detailButton(.limit)
+            }
+        }
+    }
+
+    /// 高级页面集中硬件相关设置与维护入口。
+    private var advanced: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            settingsCard {
+                switchRow(model.text("允许合盖放电", "Allow clamshell discharge"),
+                          detail: model.text("合盖模式下允许主动放电。", "Allow active discharge with the lid closed."),
+                          isOn: $model.settings.allowClamshellDischarge)
+                switchRow(model.text("MagSafe LED 控制", "MagSafe LED control"),
+                          detail: model.text("由后台助手管理 MagSafe 指示灯。", "Manage the MagSafe LED through the helper."),
+                          isOn: $model.settings.magSafeControl)
+                PrototypeSettingRow(ChargePage.calibration.title(model)) { detailButton(.calibration) }
+                PrototypeSettingRow(ChargePage.other.title(model), divided: false) { detailButton(.other) }
+            }
+            card {
+                Text(model.text("关机停充 · 当前固件仅可维持已应用的充电上限。",
+                                "Shutdown charging · Current firmware can retain the applied limit."))
+                Text(model.text("快捷键 · ⌘, 打开设置；⌘⌥T 切换充满，⌘⌥D 切换放电（窗口内）。",
+                                "Keyboard · ⌘, opens settings. In the window, ⌘⌥T toggles top-up and ⌘⌥D toggles discharge."))
+            }
+            .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 菜单栏显示偏好与浅、深色外观在两处入口同步生效。
+    private var appearance: some View {
+        settingsCard {
+            switchRow(model.text("菜单栏显示电量", "Show menu bar percentage"),
+                      detail: model.text("在 MagCharge 菜单栏图标旁显示当前电量。", "Display the current level next to the MagCharge menu bar icon."),
+                      isOn: $model.options.showPercentage)
+            PrototypeSettingRow(model.text("主题模式", "Appearance"),
+                                detail: model.text("应用于设置窗口和菜单栏弹窗。", "Applies to the main window and menu bar popover."),
+                                divided: false) {
+                PrototypePicker(label: model.text("主题模式", "Appearance"), selection: Binding(
+                    get: { model.options.appearance ?? .system }, set: { model.options.appearance = $0 }),
+                    options: AppearanceMode.allCases) { $0.title(model) }
+            }
+        }
+    }
+
+    /// 复用设置行的原生开关和可选详情入口。
+    private func switchRow(_ title: String, detail: String? = nil, isOn: Binding<Bool>,
+                           detailPage: ChargePage? = nil, available: Bool = true) -> some View {
+        PrototypeSettingRow(title, detail: detail) {
+            HStack {
+                if let detailPage { detailButton(detailPage, compact: true) }
+                Toggle(title, isOn: isOn).toggleStyle(PrototypeSwitchStyle(title: title))
+                    .disabled(!available)
+            }
+        }
+    }
+
+    /// 以可聚焦的按钮进入对应功能详情。
+    private func detailButton(_ destination: ChargePage, compact: Bool = false) -> some View {
+        Button { page = destination } label: {
+            if compact { Image(systemName: "chevron.right") }
+            else { Label(destination.title(model), systemImage: destination.symbol) }
+        }
+        .buttonStyle(PrototypeButtonStyle())
+        .accessibilityLabel(destination.title(model))
+        .help(destination.title(model))
+    }
+
+    /// 设置行自己管理垂直留白，分隔线与卡片边缘保持对齐。
+    private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        PrototypeCard { VStack(spacing: 0, content: content) }
     }
 
     /// 提供事件、任务历史、导出入口和助手状态。
@@ -400,10 +602,7 @@ struct ChargeWindow: View {
 
     /// 构造一致的页面分组容器。
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(.quaternary.opacity(0.48), in: RoundedRectangle(cornerRadius: 12))
+        PrototypeCard(content: content)
     }
 
     /// 将数值与标签关联并使用等宽数字。

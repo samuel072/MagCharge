@@ -30,8 +30,6 @@ done
 /usr/bin/install -m 755 "$products/MagChargeHelper" "$app/Contents/Helpers/MagChargeHelper"
 /usr/bin/install -m 644 "$project/scripts/install-helper.sh" "$app/Contents/Resources/install-helper.sh"
 /usr/bin/install -m 644 "$project/scripts/uninstall-helper.sh" "$app/Contents/Resources/uninstall-helper.sh"
-/usr/bin/install -m 755 "$project/scripts/helper-command.sh" "$app/Contents/Resources/安装后台助手.command"
-/usr/bin/install -m 755 "$project/scripts/helper-command.sh" "$app/Contents/Resources/卸载后台助手.command"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -42,8 +40,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>MagCharge</string>
     <key>CFBundleIconFile</key><string>MagCharge.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.3.2</string>
-    <key>CFBundleVersion</key><string>9</string>
+    <key>CFBundleShortVersionString</key><string>0.3.3</string>
+    <key>CFBundleVersion</key><string>10</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
 </dict>

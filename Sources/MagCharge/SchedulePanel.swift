@@ -4,44 +4,119 @@ import SwiftUI
 /// 管理任务列表与调度偏好，执行结果由应用模型持久化。
 struct SchedulePanel: View {
     @ObservedObject var model: AppModel
-    @State private var creating = false
+    @State private var editor: ScheduleTemplate?
+    @Environment(\.colorScheme) private var scheme
 
-    /// 展示启停、删除及新建入口。
+    /// 展示任务启停、删除、新建及可编辑的模板。
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Toggle(model.text("启动或唤醒时补跑错过的任务", "Run missed tasks on launch or wake"),
-                   isOn: $model.options.catchUp)
-            HStack {
-                Text(model.text("任务在 MagCharge 运行时执行。", "Tasks run while MagCharge is open."))
-                    .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button(model.text("新建", "New task"), systemImage: "plus") { creating = true }
-                    .buttonStyle(.borderedProminent)
-            }
-            if model.tasks.isEmpty {
-                Text(model.text("暂无定时任务", "No scheduled tasks")).foregroundStyle(.secondary)
-                    .padding(.vertical, 18)
-            }
-            ForEach($model.tasks) { $task in
+        let palette = PrototypePalette(scheme: scheme)
+        VStack(alignment: .leading, spacing: 16) {
+            PrototypeCard {
                 HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(task.name).font(.headline)
-                        Text("\(task.action.title(model)) · \(task.recurrence.title(model))")
-                        Text(task.start.formatted())
-                    }
-                    .font(.callout)
+                    Text(model.text("定时任务列表", "Scheduled tasks")).font(.system(size: 16, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Toggle(model.text("启用", "Enabled"), isOn: $task.enabled).labelsHidden()
-                    Button(role: .destructive) { model.tasks.removeAll { $0.id == task.id } } label: {
-                        Image(systemName: "trash")
-                    }
-                    .help(model.text("删除任务", "Delete task"))
+                    Button(model.text("添加任务", "Add task"), systemImage: "plus") { editor = .blank }
+                        .buttonStyle(PrototypeButtonStyle(prominent: true))
                 }
-                .padding(12)
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                if model.tasks.isEmpty {
+                    Text(model.text("暂无定时任务", "No scheduled tasks"))
+                        .foregroundStyle(palette.secondary).padding(.vertical, 16)
+                }
+                VStack(spacing: 0) {
+                    ForEach($model.tasks) { $task in
+                        let detail = "\(task.action.title(model)) · \(task.recurrence.title(model)) · \(task.start.formatted())"
+                        let enableTask = model.text("启用 · \(task.name)", "Enable · \(task.name)")
+                        PrototypeSettingRow(task.name, detail: detail) {
+                            HStack {
+                                Toggle(enableTask, isOn: $task.enabled)
+                                    .toggleStyle(PrototypeSwitchStyle(title: enableTask))
+                                Button(role: .destructive) { model.tasks.removeAll { $0.id == task.id } } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(model.text("删除任务 · \(task.name)", "Delete task · \(task.name)"))
+                            }
+                        }
+                    }
+                }
+                let catchUp = model.text("启动或唤醒时补跑错过的任务", "Run missed tasks on launch or wake")
+                PrototypeSettingRow(catchUp,
+                                    detail: model.text("任务在 MagCharge 运行时执行。", "Tasks run while MagCharge is open."),
+                                    divided: false) {
+                    Toggle(catchUp, isOn: $model.options.catchUp)
+                        .toggleStyle(PrototypeSwitchStyle(title: catchUp))
+                }
+            }
+            PrototypeCard {
+                Text(model.text("任务模板", "Task templates")).font(.system(size: 16, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                PrototypeDashboardRow(widths: [1, 1, 1], minimumColumnWidth: 130) {
+                    ForEach(ScheduleTemplate.presets) { template in
+                        Button { editor = template } label: {
+                            Text(template.title(model))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(palette.soft, in: RoundedRectangle(cornerRadius: 14))
+                                .contentShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
-        .sheet(isPresented: $creating) { NewTaskForm(model: model) }
+        .sheet(item: $editor) { NewTaskForm(model: model, draft: $0.draft(model)) }
+    }
+}
+
+/// 模板通过现有表单提交，选择模板时仅填充可修改的初始值。
+private enum ScheduleTemplate: String, Identifiable {
+    case blank, monthlyCalibration, weekdayLimit, nightlyDischarge
+
+    static let presets: [Self] = [.monthlyCalibration, .weekdayLimit, .nightlyDischarge]
+
+    /// 为当前编辑器提供稳定标识。
+    var id: Self { self }
+
+    /// 返回模板初始名称。
+    @MainActor func title(_ model: AppModel) -> String {
+        switch self {
+        case .blank: ""
+        case .monthlyCalibration: model.text("每月校准", "Monthly calibration")
+        case .weekdayLimit: model.text("工作日 80% 限制", "Weekday 80% limit")
+        case .nightlyDischarge: model.text("夜间放电", "Nightly discharge")
+        }
+    }
+
+    /// 计算本地日历中的第一次执行时间及重复规则。
+    @MainActor func draft(_ model: AppModel) -> ChargeTask {
+        let calendar = Calendar.current
+        let now = model.clock
+        let fallback = now.addingTimeInterval(300)
+        let name = title(model)
+        switch self {
+        case .blank:
+            return ChargeTask(name: name, start: fallback, recurrence: .once, action: .setLimit)
+        case .monthlyCalibration:
+            let start = calendar.nextDate(after: now, matching: DateComponents(day: 1, hour: 9, minute: 0),
+                                          matchingPolicy: .nextTime) ?? fallback
+            return ChargeTask(name: name, start: start, recurrence: .monthly, action: .calibrate)
+        case .weekdayLimit:
+            let weekdays = 2...6
+            let start = weekdays.compactMap { day in
+                calendar.nextDate(after: now, matching: DateComponents(hour: 8, minute: 30, weekday: day),
+                                  matchingPolicy: .nextTime)
+            }.min() ?? fallback
+            var task = ChargeTask(name: name, start: start, recurrence: .weekdays, action: .setLimit)
+            task.weekdays = Set(weekdays)
+            return task
+        case .nightlyDischarge:
+            let start = calendar.nextDate(after: now, matching: DateComponents(hour: 22, minute: 0),
+                                          matchingPolicy: .nextTime) ?? fallback
+            var task = ChargeTask(name: name, start: start, recurrence: .daily, action: .discharge)
+            task.percent = model.settings.dischargeTarget ?? model.settings.limit
+            return task
+        }
     }
 }
 
@@ -49,13 +124,24 @@ struct SchedulePanel: View {
 private struct NewTaskForm: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var action = ScheduledAction.setLimit
-    @State private var recurrence = TaskRecurrence.once
-    @State private var start = Calendar.current.date(byAdding: .minute, value: 5, to: .now) ?? .now
-    @State private var percent = 80
-    @State private var days: Set<Int> = []
+    @State private var name: String
+    @State private var action: ScheduledAction
+    @State private var recurrence: TaskRecurrence
+    @State private var start: Date
+    @State private var percent: Int
+    @State private var days: Set<Int>
     @State private var confirmLow = false
+
+    /// 将模板或空白任务复制为可取消的表单草稿。
+    init(model: AppModel, draft: ChargeTask) {
+        self.model = model
+        _name = State(initialValue: draft.name)
+        _action = State(initialValue: draft.action)
+        _recurrence = State(initialValue: draft.recurrence)
+        _start = State(initialValue: draft.start)
+        _percent = State(initialValue: draft.percent)
+        _days = State(initialValue: draft.weekdays)
+    }
 
     /// 只有有效任务可以提交，低于 80% 的限充值沿用确认设置。
     var body: some View {
@@ -63,15 +149,17 @@ private struct NewTaskForm: View {
             Text(model.text("新建定时任务", "New scheduled task")).font(.title2.bold())
             Form {
                 TextField(model.text("任务名称", "Task name"), text: $name)
-                Picker(model.text("动作", "Action"), selection: $action) {
-                    ForEach(ScheduledAction.allCases, id: \.self) { Text($0.title(model)).tag($0) }
+                LabeledContent(model.text("动作", "Action")) {
+                    PrototypePicker(label: model.text("动作", "Action"), selection: $action,
+                                    options: ScheduledAction.allCases) { $0.title(model) }
                 }
                 if action == .setLimit || action == .discharge {
                     Stepper("\(model.text("目标", "Target")) · \(percent)%", value: $percent, in: ChargeSettings.limits)
                 }
                 DatePicker(model.text("开始", "Start"), selection: $start, displayedComponents: [.date, .hourAndMinute])
-                Picker(model.text("重复", "Repeat"), selection: $recurrence) {
-                    ForEach(TaskRecurrence.allCases, id: \.self) { Text($0.title(model)).tag($0) }
+                LabeledContent(model.text("重复", "Repeat")) {
+                    PrototypePicker(label: model.text("重复", "Repeat"), selection: $recurrence,
+                                    options: TaskRecurrence.allCases) { $0.title(model) }
                 }
                 if recurrence == .weekdays {
                     HStack {
@@ -79,6 +167,7 @@ private struct NewTaskForm: View {
                             Toggle(Calendar.current.shortWeekdaySymbols[day - 1],
                                    isOn: Binding(get: { days.contains(day) },
                                                  set: { if $0 { days.insert(day) } else { days.remove(day) } }))
+                                .toggleStyle(.checkbox)
                         }
                     }
                 }
@@ -90,6 +179,7 @@ private struct NewTaskForm: View {
                     if action == .setLimit && percent < 80 && model.options.confirmLowLimit { confirmLow = true }
                     else { save() }
                 }
+                .buttonStyle(PrototypeButtonStyle(prominent: true))
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                           || (recurrence == .weekdays && days.isEmpty))
